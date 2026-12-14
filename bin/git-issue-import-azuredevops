@@ -460,8 +460,6 @@ do
 		test -n "$body" && printf '%s\n' "$body"
 	} > "$tmpfile"
 
-	# Build trailer arguments
-	trailer_args="--trailer \"Format-Version: 1\" --trailer \"Provider-ID: $provider_id\" --trailer \"State: $mapped_state\" --trailer \"Labels: $all_labels\""
 
 	# Add trailers
 	git interpret-trailers --in-place \
