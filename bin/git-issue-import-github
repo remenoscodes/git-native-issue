@@ -197,7 +197,7 @@ find_ref_for_provider_id() {
 	pid="$1"
 	git for-each-ref --format='%(refname)' refs/issues/ | while IFS= read -r ref
 	do
-		if git log --format='%(trailers:key=Provider-ID,valueonly)' "$ref" | grep -qF "$pid"
+		if git log --format='%(trailers:key=Provider-ID,valueonly)' "$ref" | sed 's/^[[:space:]]*//' | grep -Fxq -- "$pid"
 		then
 			printf '%s\n' "$ref"
 			return 0
@@ -413,7 +413,16 @@ $body"
 		GIT_AUTHOR_DATE="$created_at" \
 		git commit-tree -- "$empty_tree" < "$tmpfile")"
 
-	# Create the ref
+	# Never publish an imported issue without its binding in the stored object.
+	stored_provider="$(git log -1 --format='%(trailers:key=Provider-ID,valueonly)' "$commit" | sed 's/^[[:space:]]*//')"
+	stored_format="$(git log -1 --format='%(trailers:key=Format-Version,valueonly)' "$commit" | sed 's/^[[:space:]]*//')"
+	if test "$stored_provider" != "$provider_id" || test "$stored_format" != 1
+	then
+		printf 'error: issue #%s not imported: invalid Provider-ID or Format-Version in root commit\n' "$number" >&2
+		exit 1
+	fi
+
+	# Create the ref only after validating the committed metadata.
 	git update-ref -- "refs/issues/$uuid" "$commit"
 
 	# Fetch and import comments
