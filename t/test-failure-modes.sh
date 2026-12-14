@@ -698,10 +698,7 @@ mock_dir="$(create_mock_git mock-fer-search for-each-ref 1)"
 
 if PATH="$mock_dir:$PATH" "$BIN_DIR/git-issue-search" "target" 2>/dev/null
 then
-	# Search has a guard: it checks for-each-ref with --count=1 first
-	# If that fails, it may print "No issues found" and exit 0
-	# This is acceptable behavior (graceful handling)
-	skip "for-each-ref failure in search" "search handles missing refs gracefully"
+	fail "for-each-ref failure in search is detected" "search reported success despite a failed listing"
 else
 	pass "for-each-ref failure in search is detected"
 fi
@@ -716,8 +713,7 @@ git issue create "Search pipe test" >/dev/null
 
 mock_dir="$(create_mock_git mock-log-search log)"
 
-# git-issue-search pipes: git log ... | awk ...
-# Call search directly with mock git that fails on log
+# Search must propagate a producer error, even if awk exits successfully.
 if PATH="$mock_dir:$PATH" "$BIN_DIR/git-issue-search" "test" 2>/dev/null
 then
 	fail "pipe failure in search (git log | awk)" "search succeeded despite git log failure"
