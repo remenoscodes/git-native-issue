@@ -75,24 +75,30 @@ git rev-parse --git-dir >/dev/null 2>&1 || {
 	exit 128
 }
 
-# Check if any issues exist
-if ! git for-each-ref --count=1 refs/issues/ >/dev/null 2>&1 ||
-   test -z "$(git for-each-ref --count=1 --format='x' refs/issues/)"
+# List refs once; a failed listing is not an empty repository.
+refs="$(git for-each-ref --format='%(refname)' refs/issues/)" || exit 1
+if test -z "$refs"
 then
 	printf 'No issues found.\n'
 	exit 0
 fi
 
-# --- Optimized search ---
-# For each issue: ONE git log call outputs commit metadata + trailers + text.
-# A SINGLE awk process does pattern matching, state filtering, and formatting.
+# Keep the Git-to-awk stream, but stage the result until both sides succeed.
+# POSIX sh only reports the last command's pipeline status, so the producer
+# marks successful completion separately from awk's exit status.
+search_tmp="$(mktemp -d)" || exit 1
+trap 'rm -rf "$search_tmp"' 0
+trap 'exit 1' HUP INT TERM
 
 {
-git for-each-ref --format='%(refname)' refs/issues/ | while IFS= read -r ref
-do
-	printf 'ISSUE\t%s\n' "$ref"
-	git log --format='COMMIT%x09%P%x09%s%x09%at%n%(trailers)COMMIT_END%n%B%nTEXT_END' "$ref"
-done
+	while IFS= read -r ref
+	do
+		printf 'ISSUE\t%s\n' "$ref" || exit 1
+		git log --format='COMMIT%x09%P%x09%s%x09%at%n%(trailers)COMMIT_END%n%B%nTEXT_END' "$ref" || exit 1
+	done <<EOF
+$refs
+EOF
+	: > "$search_tmp/complete"
 } | awk \
 	-v pattern="$pattern" \
 	-v filter_state="$filter_state" \
@@ -176,4 +182,7 @@ in_text {
 }
 
 END { emit() }
-'
+' > "$search_tmp/result"
+
+test -f "$search_tmp/complete" || exit 1
+cat "$search_tmp/result"
