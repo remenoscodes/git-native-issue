@@ -133,6 +133,7 @@ empty_tree="$(git hash-object -t tree /dev/null)"
 exported=0
 skipped=0
 synced=0
+invalid=0
 
 target_prefix="github:$gh_owner/$gh_reponame#"
 
@@ -244,6 +245,18 @@ do
 
 	# Get root commit
 	root="$(git rev-list --max-parents=0 "$ref")"
+	# A malformed root is not a newly authored issue, even if it has no Provider-ID.
+	case "$root" in
+		''|*'
+'*) root_format="" ;;
+		*) root_format="$(git log -1 --format='%(trailers:key=Format-Version,valueonly)' "$root" | sed 's/^[[:space:]]*//')" ;;
+	esac
+	if test "$root_format" != 1
+	then
+		printf 'error: not exporting %s: invalid Format-Version in issue root\n' "$short_id" >&2
+		invalid=$((invalid + 1))
+		continue
+	fi
 	title="$(git log -1 --format='%s' "$root")"
 
 	# Extract body, stripping trailer block via interpret-trailers
@@ -594,3 +607,9 @@ $cmt_full"
 done < "$refs_file"
 
 printf 'Exported %d issues (%d skipped, %d synced)\n' "$exported" "$skipped" "$synced"
+
+if test "$invalid" -gt 0
+then
+	printf 'error: %d malformed issue(s) not exported\n' "$invalid" >&2
+	exit 1
+fi
