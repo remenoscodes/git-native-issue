@@ -836,6 +836,112 @@ else
 	pass "sync with invalid provider fails"
 fi
 
+# Preserve a large UTF-8 body with a trailer-like block in the source.
+run_test
+setup_repo
+GNI_BODY="$TEST_DIR/long-body"
+GNI_ISSUE="$TEST_DIR/long-issue.json"
+export GNI_ISSUE
+awk 'BEGIN { for (i = 0; i < 240; i++) print "Descrição com acentuação, café e travessão — preservada."; print "\nExample: body text\nContext: still part of the issue" }' > "$GNI_BODY"
+jq --rawfile body "$GNI_BODY" '.body = ($body | rtrimstr("\n"))' "$FIXTURE_DIR/issue-1.json" > "$GNI_ISSUE"
+mv "$TEST_DIR/mock-bin/gh" "$TEST_DIR/mock-bin/gh-fixture"
+cat > "$TEST_DIR/mock-bin/gh" <<'MOCK'
+#!/bin/sh
+case "$*" in
+	"api /repos/testowner/testrepo/issues/1") cat "$GNI_ISSUE" ;;
+	*) exec "$(dirname "$0")/gh-fixture" "$@" ;;
+esac
+MOCK
+chmod +x "$TEST_DIR/mock-bin/gh"
+if git issue import github:testowner/testrepo --state all > "$TEST_DIR/long-log" 2>&1
+then
+	long_root=""
+	for ref in $(git for-each-ref --format='%(refname)' refs/issues/)
+	do
+		root="$(git rev-list --max-parents=0 "$ref")"
+		if test "$(git log -1 --format='%(trailers:key=Provider-ID,valueonly)' "$root" | sed 's/^[[:space:]]*//')" = "github:testowner/testrepo#1"
+		then
+			long_root="$root"
+			break
+		fi
+	done
+	if test -n "$long_root" &&
+		git log -1 --format=%b "$long_root" | head -n "$(wc -l < "$GNI_BODY")" | cmp -s "$GNI_BODY" -
+	then
+		pass "import preserves long UTF-8 body and authoritative Provider-ID"
+	else
+		fail "import preserves long UTF-8 body and authoritative Provider-ID" "stored message differs"
+	fi
+else
+	fail "import preserves long UTF-8 body and authoritative Provider-ID" "$(cat "$TEST_DIR/long-log")"
+fi
+
+# Issue #169: a rejected import must not publish a ref or trigger export.
+run_test
+setup_repo
+mkdir -p "$TEST_DIR/fault-bin"
+REAL_GIT="$(command -v git)"
+export REAL_GIT
+cat > "$TEST_DIR/fault-bin/git" <<'MOCK'
+#!/bin/sh
+if test "$1" = commit-tree
+then
+	printf '%s\n' 'Synthetic incomplete message' | "$REAL_GIT" "$@"
+else
+	exec "$REAL_GIT" "$@"
+fi
+MOCK
+chmod +x "$TEST_DIR/fault-bin/git"
+out1="$(PATH="$TEST_DIR/fault-bin:$PATH" "$BIN_DIR/git-issue" sync github:testowner/testrepo --state all 2>&1)" && fault1=0 || fault1=$?
+out2="$(PATH="$TEST_DIR/fault-bin:$PATH" "$BIN_DIR/git-issue" sync github:testowner/testrepo --state all 2>&1)" && fault2=0 || fault2=$?
+case "$out1 $out2" in
+	*"Exporting to"*|*"Exported"*) fail "invalid import does not publish or export" "sync reached export" ;;
+	*"invalid Provider-ID or Format-Version"*"invalid Provider-ID or Format-Version"*)
+		if test "$fault1" -ne 0 && test "$fault2" -ne 0 && test -z "$(git for-each-ref refs/issues/)"
+		then
+			pass "invalid import does not publish or export"
+		else
+			fail "invalid import does not publish or export" "unexpected status or issue ref"
+		fi
+		;;
+	*) fail "invalid import does not publish or export" "$out1 / $out2" ;;
+esac
+
+# A malformed root already on disk is skipped, not treated as a new issue.
+# Positive control: one valid local issue is still exported, exactly once.
+run_test
+setup_repo
+bad="$(printf '%s\n' 'Malformed root' | git commit-tree "$(git hash-object -t tree /dev/null)")"
+bad_ref=refs/issues/00000000-0000-4000-8000-000000000169
+git update-ref "$bad_ref" "$bad"
+git issue create "Valid local issue" >/dev/null
+mv "$TEST_DIR/mock-bin/gh" "$TEST_DIR/mock-bin/gh-fixture"
+GNI_POSTS="$TEST_DIR/posts"
+export GNI_POSTS
+: > "$GNI_POSTS"
+cat > "$TEST_DIR/mock-bin/gh" <<'MOCK'
+#!/bin/sh
+case "$*" in
+	*"--method POST /repos/testowner/testrepo/issues --input "*)
+		printf '%s\n' "$*" >> "$GNI_POSTS"
+		;;
+esac
+exec "$(dirname "$0")/gh-fixture" "$@"
+MOCK
+chmod +x "$TEST_DIR/mock-bin/gh"
+out1="$(git issue sync github:testowner/testrepo --state all 2>&1)" && status1=0 || status1=$?
+out2="$(git issue sync github:testowner/testrepo --state all 2>&1)" && status2=0 || status2=$?
+if test "$status1" -ne 0 && test "$status2" -ne 0 &&
+	test "$(wc -l < "$GNI_POSTS" | tr -d ' ')" -eq 1 &&
+	test "$(git rev-parse "$bad_ref")" = "$bad" &&
+	test "$(git for-each-ref --format=x refs/issues/ | wc -l | tr -d ' ')" -eq 4 &&
+	printf '%s\n' "$out1" "$out2" | grep -q 'malformed issue(s) not exported'
+then
+	pass "two syncs preserve malformed ref and export only the valid local issue once"
+else
+	fail "two syncs preserve malformed ref and export only the valid local issue once" "$out1 / $out2"
+fi
+
 # ============================================================
 # SUMMARY
 # ============================================================
