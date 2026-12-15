@@ -194,8 +194,22 @@ jobs:
 
       - name: Install asdf
         run: |
-          git clone https://github.com/asdf-vm/asdf.git ~/.asdf --branch v0.16.5
-          echo '. "$HOME/.asdf/asdf.sh"' >> ~/.bashrc
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          asset="asdf-v0.16.5-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$tmp/$asset" \
+            "https://github.com/asdf-vm/asdf/releases/download/v0.16.5/$asset"
+          printf '%s  %s\n' \
+            '78307c777aef6f40f4c3847f0959c0ead73d709179d1158357d0197b2f389cba' \
+            "$tmp/$asset" | sha256sum --check
+          tar -xzf "$tmp/$asset" -C "$tmp" asdf
+          mkdir -p "$RUNNER_TEMP/asdf-bin" "$RUNNER_TEMP/asdf-data/shims"
+          install -m 0755 "$tmp/asdf" "$RUNNER_TEMP/asdf-bin/asdf"
+          "$RUNNER_TEMP/asdf-bin/asdf" --version
+          printf '%s\n' "$RUNNER_TEMP/asdf-bin" "$RUNNER_TEMP/asdf-data/shims" >> "$GITHUB_PATH"
+          printf 'ASDF_DATA_DIR=%s\n' "$RUNNER_TEMP/asdf-data" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
@@ -205,8 +219,6 @@ jobs:
       - name: Test plugin installation
         shell: bash
         run: |
-          source ~/.asdf/asdf.sh
-
           # Add plugin from GitHub
           asdf plugin add git-native-issue https://github.com/remenoscodes/git-native-issue-asdf.git
 
